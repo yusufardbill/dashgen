@@ -147,7 +147,7 @@ func (b *Backend) Plan(ctx context.Context, d model.Dashboard) (*backend.Diff, e
 		DashboardName: d.Name,
 		Backend:       backendName,
 		Action:        "create",
-		Summary:       fmt.Sprintf("Would create dashboard %q with %d widget(s)", d.Name, widgetCount),
+		Summary:       fmt.Sprintf("create dashboard %q with %d widget(s)", d.Name, widgetCount),
 	}, nil
 }
 

@@ -18,16 +18,20 @@ import (
 	"github.com/ucups/dashgen/internal/typemap"
 )
 
-const backendName = "grafana"
+const (
+	backendName    = "grafana"
+	bearerPrefix   = "Bearer "
+	errDeployWrap  = "grafana: deploy: %w"
+)
 
 // panel represents a single Grafana dashboard panel.
 type panel struct {
-	ID         int          `json:"id"`
-	Title      string       `json:"title"`
-	Type       string       `json:"type"`
-	GridPos    gridPos      `json:"gridPos"`
-	Targets    []target     `json:"targets"`
-	Datasource datasource  `json:"datasource"`
+	ID         int        `json:"id"`
+	Title      string     `json:"title"`
+	Type       string     `json:"type"`
+	GridPos    gridPos    `json:"gridPos"`
+	Targets    []target   `json:"targets"`
+	Datasource datasource `json:"datasource"`
 }
 
 // gridPos defines the position and size of a panel in the Grafana grid.
@@ -40,8 +44,8 @@ type gridPos struct {
 
 // target represents a single query target within a panel.
 type target struct {
-	Expr   string `json:"expr"`
-	RefID  string `json:"refId"`
+	Expr  string `json:"expr"`
+	RefID string `json:"refId"`
 }
 
 // datasource identifies the datasource type and UID for a panel.
@@ -62,7 +66,14 @@ type dashboard struct {
 // deployPayload wraps a dashboard for the Grafana HTTP API.
 type deployPayload struct {
 	Dashboard dashboard `json:"dashboard"`
+	FolderUID string    `json:"folderUid,omitempty"`
 	Overwrite bool      `json:"overwrite"`
+}
+
+// folderPayload is used when creating a new Grafana folder.
+type folderPayload struct {
+	UID   string `json:"uid"`
+	Title string `json:"title"`
 }
 
 // Backend implements the backend.Backend interface for Grafana.
@@ -109,17 +120,26 @@ func (b *Backend) Render(d model.Dashboard) (json.RawMessage, error) {
 func (b *Backend) Deploy(ctx context.Context, d model.Dashboard) error {
 	grafanaURL, apiKey, err := readEnvConfig()
 	if err != nil {
-		return fmt.Errorf("grafana: deploy: %w", err)
+		return fmt.Errorf(errDeployWrap, err)
 	}
 
 	dash, err := b.buildDashboard(d)
 	if err != nil {
-		return fmt.Errorf("grafana: deploy: %w", err)
+		return fmt.Errorf(errDeployWrap, err)
 	}
 
 	payload := deployPayload{
 		Dashboard: dash,
 		Overwrite: true,
+	}
+
+	// If a folder is specified, ensure it exists and set the folder UID.
+	if d.Folder != "" {
+		folderUID, folderErr := b.ensureFolder(ctx, grafanaURL, apiKey, d.Folder)
+		if folderErr != nil {
+			return fmt.Errorf(errDeployWrap, folderErr)
+		}
+		payload.FolderUID = folderUID
 	}
 
 	body, err := json.Marshal(payload)
@@ -135,7 +155,7 @@ func (b *Backend) Deploy(ctx context.Context, d model.Dashboard) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("Authorization", bearerPrefix+apiKey)
 	}
 
 	resp, err := b.client.Do(req)
@@ -159,18 +179,27 @@ func (b *Backend) Plan(ctx context.Context, d model.Dashboard) (*backend.Diff, e
 		return nil, fmt.Errorf("grafana: plan: %w", err)
 	}
 
-	widgets := d.WidgetsFor(backendName)
-	summary := fmt.Sprintf("would create/update dashboard %q with %d panel(s)", d.Name, len(widgets))
-
+	newPanelCount := len(d.WidgetsFor(backendName))
 	action := "create"
+	var details []string
 
 	// If we have API access, check whether the dashboard already exists.
 	grafanaURL, apiKey, envErr := readEnvConfig()
 	if envErr == nil {
-		exists, _ := b.dashboardExists(ctx, grafanaURL, apiKey, slugify(d.Name))
-		if exists {
+		existing, existErr := b.fetchDashboard(ctx, grafanaURL, apiKey, slugify(d.Name))
+		if existErr == nil && existing != nil {
 			action = "update"
+			oldCount := len(existing.Panels)
+			details = append(details, fmt.Sprintf("panels: %d -> %d", oldCount, newPanelCount))
 		}
+	}
+
+	summary := fmt.Sprintf("%s dashboard %q with %d panel(s)", action, d.Name, newPanelCount)
+	if d.Folder != "" {
+		details = append(details, fmt.Sprintf("folder: %q", d.Folder))
+	}
+	if len(details) > 0 {
+		summary += " (" + strings.Join(details, ", ") + ")"
 	}
 
 	return &backend.Diff{
@@ -212,7 +241,6 @@ func (b *Backend) buildDashboard(d model.Dashboard) (dashboard, error) {
 		}
 
 		// Auto-layout: 12-wide panels, 2 per row (24-column grid).
-		// Panel index is 0-based for layout calculation.
 		idx := panelID - 1
 		col := idx % 2
 		row := idx / 2
@@ -246,17 +274,60 @@ func (b *Backend) buildDashboard(d model.Dashboard) (dashboard, error) {
 	return dash, nil
 }
 
-// dashboardExists checks whether a dashboard with the given UID already exists
-// in the Grafana instance.
-func (b *Backend) dashboardExists(ctx context.Context, grafanaURL, apiKey, uid string) (bool, error) {
-	url := strings.TrimRight(grafanaURL, "/") + "/api/dashboards/uid/" + uid
+// ensureFolder creates a Grafana folder if it doesn't already exist.
+// Returns the folder UID.
+func (b *Backend) ensureFolder(ctx context.Context, grafanaURL, apiKey, folderTitle string) (string, error) {
+	folderUID := slugify(folderTitle)
 
+	// Check if folder exists
+	exists, err := b.folderExists(ctx, grafanaURL, apiKey, folderUID)
+	if err != nil {
+		return "", fmt.Errorf("checking folder: %w", err)
+	}
+	if exists {
+		return folderUID, nil
+	}
+
+	// Create the folder
+	payload, err := json.Marshal(folderPayload{UID: folderUID, Title: folderTitle})
+	if err != nil {
+		return "", fmt.Errorf("marshalling folder payload: %w", err)
+	}
+
+	url := strings.TrimRight(grafanaURL, "/") + "/api/folders"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("Authorization", bearerPrefix+apiKey)
+	}
+
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("creating folder: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("creating folder %q: API returned %d: %s", folderTitle, resp.StatusCode, string(body))
+	}
+
+	slog.Info("created Grafana folder", "folder", folderTitle, "uid", folderUID)
+	return folderUID, nil
+}
+
+// folderExists checks whether a folder with the given UID exists.
+func (b *Backend) folderExists(ctx context.Context, grafanaURL, apiKey, uid string) (bool, error) {
+	url := strings.TrimRight(grafanaURL, "/") + "/api/folders/" + uid
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return false, err
 	}
 	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("Authorization", bearerPrefix+apiKey)
 	}
 
 	resp, err := b.client.Do(req)
@@ -266,6 +337,38 @@ func (b *Backend) dashboardExists(ctx context.Context, grafanaURL, apiKey, uid s
 	defer resp.Body.Close()
 
 	return resp.StatusCode == http.StatusOK, nil
+}
+
+// fetchDashboard retrieves an existing dashboard by UID, returning its panel list.
+// Returns (nil, nil) if the dashboard does not exist.
+func (b *Backend) fetchDashboard(ctx context.Context, grafanaURL, apiKey, uid string) (*dashboard, error) {
+	url := strings.TrimRight(grafanaURL, "/") + "/api/dashboards/uid/" + uid
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", bearerPrefix+apiKey)
+	}
+
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil
+	}
+
+	var wrapper struct {
+		Dashboard dashboard `json:"dashboard"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&wrapper); err != nil {
+		return nil, err
+	}
+	return &wrapper.Dashboard, nil
 }
 
 // readEnvConfig reads the Grafana connection settings from environment variables.
@@ -281,9 +384,7 @@ func readEnvConfig() (grafanaURL, apiKey string, err error) {
 	return grafanaURL, apiKey, nil
 }
 
-// slugify converts a dashboard name into a URL-safe UID.
-// It lowercases the string, replaces non-alphanumeric characters with hyphens,
-// and collapses consecutive hyphens.
+// slugify converts a string into a URL-safe identifier.
 func slugify(name string) string {
 	s := strings.ToLower(strings.TrimSpace(name))
 	re := regexp.MustCompile(`[^a-z0-9]+`)

@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	defaultTargets    = "datadog,grafana"
-	targetFlagUsage   = "comma-separated list of backends"
-	msgSkipDashboard  = "no widgets with queries for backend, skipping dashboard"
+	defaultTargets   = "datadog,grafana"
+	targetFlagUsage  = "comma-separated list of backends"
+	msgSkipDashboard = "no widgets with queries for backend, skipping dashboard"
 )
 
 func main() {
@@ -47,9 +47,9 @@ func addTargetFlag(cmd *cobra.Command, targets *string) {
 	cmd.Flags().StringVar(targets, "target", defaultTargets, targetFlagUsage)
 }
 
-// loadAndResolve is the common preamble for commands that need both dashboards and backends.
-func loadAndResolve(configPath, targets string) ([]model.Dashboard, []backend.Backend, error) {
-	dashboards, err := config.Load(configPath)
+// loadAllAndResolve loads dashboards from multiple paths and resolves backends.
+func loadAllAndResolve(paths []string, targets string) ([]model.Dashboard, []backend.Backend, error) {
+	dashboards, err := config.LoadPaths(paths)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -84,16 +84,16 @@ func forEachDashboard(
 
 func newValidateCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "validate <config.yaml>",
-		Short: "Validate a dashboard YAML config",
-		Args:  cobra.ExactArgs(1),
+		Use:   "validate <config.yaml> [config2.yaml] [dir/]",
+		Short: "Validate dashboard YAML config(s)",
+		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dashboards, err := config.Load(args[0])
+			dashboards, err := config.LoadPaths(args)
 			if err != nil {
 				return fmt.Errorf("validation failed: %w", err)
 			}
-			fmt.Printf("valid: %d dashboard(s) with %d total widget(s)\n",
-				len(dashboards), countWidgets(dashboards))
+			fmt.Printf("valid: %d dashboard(s) with %d total widget(s) from %d path(s)\n",
+				len(dashboards), countWidgets(dashboards), len(args))
 			return nil
 		},
 	}
@@ -103,11 +103,11 @@ func newRenderCmd() *cobra.Command {
 	var targets, outDir string
 
 	cmd := &cobra.Command{
-		Use:   "render <config.yaml>",
+		Use:   "render <config.yaml> [config2.yaml] [dir/]",
 		Short: "Render backend-native dashboard JSON to disk",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dashboards, backends, err := loadAndResolve(args[0], targets)
+			dashboards, backends, err := loadAllAndResolve(args, targets)
 			if err != nil {
 				return err
 			}
@@ -151,11 +151,11 @@ func newDeployCmd() *cobra.Command {
 	var targets string
 
 	cmd := &cobra.Command{
-		Use:   "deploy <config.yaml>",
+		Use:   "deploy <config.yaml> [config2.yaml] [dir/]",
 		Short: "Deploy dashboards to backends via their APIs",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dashboards, backends, err := loadAndResolve(args[0], targets)
+			dashboards, backends, err := loadAllAndResolve(args, targets)
 			if err != nil {
 				return err
 			}
@@ -199,11 +199,11 @@ func newPlanCmd() *cobra.Command {
 	var targets string
 
 	cmd := &cobra.Command{
-		Use:   "plan <config.yaml>",
+		Use:   "plan <config.yaml> [config2.yaml] [dir/]",
 		Short: "Dry-run: show what would be created/updated",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dashboards, backends, err := loadAndResolve(args[0], targets)
+			dashboards, backends, err := loadAllAndResolve(args, targets)
 			if err != nil {
 				return err
 			}
@@ -214,7 +214,7 @@ func newPlanCmd() *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("planning %q for %s: %w", d.Name, b.Name(), err)
 				}
-				fmt.Printf("[%s] %s: %s — %s\n", diff.Backend, diff.Action, diff.DashboardName, diff.Summary)
+				fmt.Printf("[%s] %s: %s\n", diff.Backend, diff.Action, diff.Summary)
 				return nil
 			})
 		},

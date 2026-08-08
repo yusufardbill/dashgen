@@ -6,6 +6,7 @@ type Dashboard struct {
 	Name        string
 	Description string
 	Tags        []string
+	Folder      string // target folder/directory in the backend (e.g. Grafana folder)
 	Widgets     []Widget
 }
 

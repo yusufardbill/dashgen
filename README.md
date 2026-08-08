@@ -1,14 +1,15 @@
 # dashgen
 
-Define a dashboard once in YAML, generate and deploy it to multiple observability backends.
+Define dashboards once in YAML, generate and deploy them to multiple observability backends.
 
-dashgen reads a single YAML file containing dashboard definitions with **per-backend native queries** and produces backend-specific dashboards for **Datadog** and **Grafana (Prometheus datasource)**. No automatic query translation — you write the real query for each backend, and dashgen handles layout, structure, and deployment.
+dashgen reads YAML files containing dashboard definitions with **per-backend native queries** and produces backend-specific dashboards for **Datadog** and **Grafana (Prometheus datasource)**. No automatic query translation — you write the real query for each backend, and dashgen handles layout, structure, and deployment.
 
 ## Why
 
-- One YAML file is the source of truth for all your dashboards across backends.
+- YAML files are the single source of truth for all your dashboards across backends.
 - Dashboards live in version control, reviewed in PRs, deployed in CI/CD.
 - Widgets without a query for a given backend are **skipped with a warning**, not failed.
+- Grafana **folder support** keeps dashboards organized by team/service.
 - Adding a new backend later means adding one Go package — zero changes to config, model, or CLI.
 
 ## Install
@@ -37,6 +38,7 @@ dashboards:
   - name: "System Overview"
     description: "System performance metrics"
     tags: ["team:platform", "env:production"]
+    folder: "Platform Team"
     widgets:
       - title: "CPU Usage"
         type: "timeseries"
@@ -61,7 +63,7 @@ dashboards:
 
 ```bash
 dashgen validate dashboards.yaml
-# valid: 1 dashboard(s) with 3 total widget(s)
+# valid: 1 dashboard(s) with 3 total widget(s) from 1 path(s)
 ```
 
 ### 3. Render to JSON (no network calls)
@@ -89,9 +91,59 @@ dashgen deploy dashboards.yaml --target=datadog,grafana
 ### 5. Plan (dry-run)
 
 ```bash
-dashgen plan dashboards.yaml --target=datadog
-# [datadog] create: System Overview — Would create dashboard "System Overview" with 2 widget(s)
+dashgen plan dashboards.yaml --target=grafana
+# [grafana] create: create dashboard "System Overview" with 3 panel(s) (folder: "Platform Team")
 ```
+
+## Multi-File and Directory Support
+
+All commands accept multiple files and/or directories. Directories are scanned recursively for `.yaml` and `.yml` files.
+
+```bash
+# Single file
+dashgen deploy dashboards.yaml
+
+# Multiple files
+dashgen deploy team-platform.yaml team-api.yaml
+
+# Entire directory
+dashgen deploy dashboards/
+
+# Mix of files and directories
+dashgen validate dashboards/ overrides/extra.yaml
+```
+
+This enables a **dedicated dashboard repository** structure:
+
+```
+my-dashboards/
+├── team-platform/
+│   ├── system-overview.yaml
+│   └── infra-metrics.yaml
+├── team-api/
+│   └── gateway.yaml
+└── team-data/
+    └── pipeline.yaml
+```
+
+```bash
+# CI/CD: validate on PR, deploy on merge
+dashgen validate my-dashboards/
+dashgen deploy my-dashboards/ --target=grafana
+```
+
+## Grafana Folder Support
+
+Use the `folder` field to organize dashboards into Grafana folders. Folders are auto-created if they don't exist.
+
+```yaml
+dashboards:
+  - name: "System Overview"
+    folder: "Platform Team"    # <- deployed into this Grafana folder
+    widgets: [...]
+```
+
+Dashboards without a `folder` field go into Grafana's default "General" folder.
 
 ## CLI Reference
 
@@ -106,15 +158,16 @@ All commands that target a backend accept `--target=datadog,grafana` (default: b
 
 ## YAML Schema
 
-| Field                  | Type              | Required | Notes                                            |
-|------------------------|-------------------|----------|--------------------------------------------------|
-| `version`              | string            | yes      | Schema version, currently `"1.0"`                |
-| `dashboards[].name`    | string            | yes      | Dashboard title                                  |
-| `dashboards[].description` | string        | no       |                                                  |
-| `dashboards[].tags`    | []string          | no       | Passed through as native tags                    |
-| `widgets[].title`      | string            | yes      | Widget/panel title                               |
-| `widgets[].type`       | string            | yes      | Generic widget type (see table below)            |
-| `widgets[].queries`    | map[string]string | yes (>=1) | Key = backend name, value = native query string |
+| Field                      | Type              | Required  | Notes                                            |
+|----------------------------|-------------------|-----------|--------------------------------------------------|
+| `version`                  | string            | yes       | Schema version, currently `"1.0"`                |
+| `dashboards[].name`        | string            | yes       | Dashboard title                                  |
+| `dashboards[].description` | string            | no        |                                                  |
+| `dashboards[].tags`        | []string          | no        | Passed through as native tags                    |
+| `dashboards[].folder`      | string            | no        | Target folder in Grafana (auto-created)          |
+| `widgets[].title`          | string            | yes       | Widget/panel title                               |
+| `widgets[].type`           | string            | yes       | Generic widget type (see table below)            |
+| `widgets[].queries`        | map[string]string | yes (>=1) | Key = backend name, value = native query string  |
 
 ## Widget Type Mapping
 
@@ -163,20 +216,16 @@ cd deploy && docker compose up -d
 # Deploy the example dashboards to local Grafana
 cd ..
 export GRAFANA_URL=http://localhost:3000
-go run ./cmd/dashgen deploy examples/dashboards.yaml --target=grafana
+go run ./cmd/dashgen deploy examples/ --target=grafana
 
-# Open http://localhost:3000 -> both dashboards are ready
+# Open http://localhost:3000 -> dashboards organized in folders
 ```
 
-## Skip-Not-Fail Behavior
+## Deploy Behavior
 
-When a widget has no query for a target backend, it is **skipped** (not failed):
-
-```
-WARN no widgets with queries for backend, skipping dashboard  dashboard="System Overview" backend=grafana
-```
-
-The command exits 0 unless no widgets at all matched for a backend.
+- **Overwrite by UID**: Dashboard names are slugified into stable UIDs (e.g. `"System Overview"` -> `system-overview`). Re-deploying the same YAML **replaces** the entire dashboard.
+- **Full replace, not merge**: If you remove a widget from YAML and re-deploy, it disappears from the backend. YAML is the source of truth.
+- **Folder auto-creation**: Grafana folders are created on first deploy if they don't exist.
 
 ## Project Structure
 

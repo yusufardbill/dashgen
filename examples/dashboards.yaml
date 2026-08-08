@@ -3,6 +3,7 @@ dashboards:
   - name: "System Overview"
     description: "System performance metrics"
     tags: ["team:platform", "env:production"]
+    folder: "Platform Team"
     widgets:
       - title: "CPU Usage"
         type: "timeseries"
@@ -43,6 +44,7 @@ dashboards:
   - name: "HTTP Service Dashboard"
     description: "HTTP request metrics for microservices"
     tags: ["team:api-access", "service:gateway"]
+    folder: "API Team"
     widgets:
       - title: "Request Rate"
         type: "timeseries"
