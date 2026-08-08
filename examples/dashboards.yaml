@@ -1,0 +1,75 @@
+version: "1.0"
+dashboards:
+  - name: "System Overview"
+    description: "System performance metrics"
+    tags: ["team:platform", "env:production"]
+    widgets:
+      - title: "CPU Usage"
+        type: "timeseries"
+        queries:
+          datadog: "avg:system.cpu.user{*}"
+          grafana: "avg(rate(node_cpu_seconds_total{mode!=\"idle\"}[5m])) * 100"
+
+      - title: "Memory Usage"
+        type: "timeseries"
+        queries:
+          datadog: "avg:system.mem.used{*}"
+          grafana: "(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100"
+
+      - title: "Disk I/O"
+        type: "timeseries"
+        queries:
+          datadog: "avg:system.io.util{*}"
+          grafana: "rate(node_disk_io_time_seconds_total[5m]) * 100"
+
+      - title: "Network Traffic"
+        type: "timeseries"
+        queries:
+          datadog: "avg:system.net.bytes_rcvd{*}"
+          grafana: "rate(node_network_receive_bytes_total{device!=\"lo\"}[5m])"
+
+      - title: "Current CPU %"
+        type: "single_stat"
+        queries:
+          datadog: "avg:system.cpu.user{*}"
+          grafana: "avg(rate(node_cpu_seconds_total{mode!=\"idle\"}[5m])) * 100"
+
+      - title: "Uptime"
+        type: "single_stat"
+        queries:
+          grafana: "node_time_seconds - node_boot_time_seconds"
+          # datadog intentionally omitted -> skipped for that backend
+
+  - name: "HTTP Service Dashboard"
+    description: "HTTP request metrics for microservices"
+    tags: ["team:api-access", "service:gateway"]
+    widgets:
+      - title: "Request Rate"
+        type: "timeseries"
+        queries:
+          datadog: "sum:http.server.requests{*}.as_rate()"
+          grafana: "sum(rate(http_requests_total[5m]))"
+
+      - title: "Error Rate"
+        type: "timeseries"
+        queries:
+          datadog: "sum:http.server.errors{*}.as_rate()"
+          grafana: "sum(rate(http_requests_total{status=~\"5..\"}[5m]))"
+
+      - title: "P99 Latency"
+        type: "timeseries"
+        queries:
+          datadog: "p99:http.server.duration{*}"
+          grafana: "histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))"
+
+      - title: "Total Errors"
+        type: "single_stat"
+        queries:
+          datadog: "sum:http.server.errors{*}.as_count()"
+          grafana: "sum(increase(http_requests_total{status=~\"5..\"}[1h]))"
+
+      - title: "Request Breakdown"
+        type: "table"
+        queries:
+          datadog: "sum:http.server.requests{*} by {method,status}.as_rate()"
+          grafana: "sum by (method, status) (rate(http_requests_total[5m]))"
